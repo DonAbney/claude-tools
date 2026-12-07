@@ -101,11 +101,22 @@ branch via a normal PR, then open a **second** PR — titled like
 (#N)` — that re-merges the exact same diff into `main`. Counted naively,
 this charges the same lines to the same author twice.
 
-Detection: a PR is a **promotion PR** if its title (case-insensitively)
-contains all three of `promote`, `staging`, and `main`.
+Detection: a merged PR is a **promotion candidate** if any of these holds
+(title checks case-insensitive):
 
-Resolution: for each promotion PR, look in **the same repo** for another
-non-promotion PR with **identical `additions` and `deletions`**, merged
+1. head branch `staging` → base branch `main`/`master` (structural signal,
+   independent of title wording);
+2. title contains `promot` and one of `staging`, `main`, `master`, `prod`,
+   `production` — catches `Promote staging: <description>` (used in
+   `fmx-workbench`), which has no literal `main`;
+3. title contains `staging` and one of `main`, `master`, `prod`,
+   `production` — catches `Release staging to main` style titles.
+
+Detection never excludes a PR by itself; only the exact-diff match below does.
+
+Resolution: for each promotion candidate, look in **the same repo** for another
+non-candidate PR with **identical `additions`, `deletions` and
+`changed_files`**, merged
 before it. If more than one match exists, pick the one merged most recently
 before the promotion PR. If found, the promotion PR is a confirmed
 duplicate — **exclude it entirely from scoring** (it does not count toward

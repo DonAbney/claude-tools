@@ -60,11 +60,18 @@ cleanup, not poor throughput. If no matching original PR is found in the
 fetched data (e.g. it was merged before this window), fall back to charging
 the reverter and note it as an unresolved attribution in the report.
 
-**Promotion-PR deduplication.** A PR whose title (case-insensitively)
-contains all three of `promote`, `staging`, and `main` is a promotion PR
-(e.g. `Promote staging → main: ...` or `chore: promote staging to main
-(#N)`). For each promotion PR, look for another non-promotion PR in the
-*same repo* with identical `additions` and `deletions`, merged before it
+**Promotion-PR deduplication.** A merged PR is a *promotion candidate* if
+ANY of these holds (title checks are case-insensitive):
+  (a) its head branch is `staging` and its base branch is `main`/`master`;
+  (b) its title contains `promot` (promote/promotes/promotion) AND at least
+      one of `staging`, `main`, `master`, `prod`, `production`;
+  (c) its title contains `staging` AND at least one of `main`, `master`,
+      `prod`, `production`.
+Examples it catches: `Promote staging → main: ...`, `chore: promote staging
+to main (#N)`, `Promote staging: <description>`, `Release staging to main`.
+Detection only makes a PR a candidate — never exclude on title alone. For
+each candidate, look for another non-candidate PR in the *same repo* with
+identical `additions`, `deletions` AND `changed_files`, merged before it
 (most recent such match if more than one). If found, it's a confirmed
 duplicate re-merge — exclude it entirely from scoring (it contributes
 nothing to `mergedPRCount`, `totalFiles`, or `linesCommitted`). If no

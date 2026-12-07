@@ -6,7 +6,7 @@ description: >
   or "run the weekly developer metrics". Also triggers automatically from the
   SessionStart hook when a weekly report is due.
 metadata:
-  version: "0.3.0"
+  version: "0.3.1"
 ---
 
 # Calculate ATS — Weekly Developer Throughput Report
@@ -85,19 +85,26 @@ turns up in the fetched data (commonly because it merged before the current
 window), fall back to charging the reverter and call out the unresolved
 attribution in the report rather than silently dropping it.
 
-**Promotion-PR deduplication.** A PR whose title (case-insensitively)
-contains all three of `promote`, `staging`, and `main` is a promotion PR
-(e.g. `Promote staging → main: ...` or `chore: promote staging to main
-(#N)`) — these re-merge a feature already merged to staging back into
-`main`, and can duplicate work already credited elsewhere. For each
-promotion PR, look for another non-promotion PR in the *same repo* with
-identical `additions` and `deletions`, merged before it (pick the most
-recent match if more than one exists). A match means the promotion PR is a
-confirmed re-merge of already-counted work — exclude it entirely (it
-contributes to no one's `mergedPRCount`, `totalFilesChanged`, or
+**Promotion-PR deduplication.** A merged PR is a *promotion candidate* if
+ANY of these holds (title checks are case-insensitive):
+  (a) its head branch is `staging` and its base branch is `main`/`master`;
+  (b) its title contains `promot` (promote/promotes/promotion) AND at least
+      one of `staging`, `main`, `master`, `prod`, `production`;
+  (c) its title contains `staging` AND at least one of `main`, `master`,
+      `prod`, `production`.
+Examples it catches: `Promote staging → main: ...`, `chore: promote staging
+to main (#N)`, `Promote staging: <description>`, `Release staging to main`.
+
+Detection only makes a PR a candidate — it is never excluded on title alone.
+For each candidate, look for another non-candidate PR in the *same repo*
+with identical `additions`, `deletions` AND `changed_files`, merged before
+it (pick the most recent match if more than one exists). A match means the
+candidate is a confirmed re-merge of already-counted work — exclude it
+entirely (it contributes to no one's `mergedPRCount`, `totalFilesChanged`, or
 `linesCommitted`). No match means count it normally: it may be the only
 record of otherwise-uncounted direct-to-staging commits, and call it out in
-the report if it's a large, unmatched contributor to someone's score.
+the report if it's a large, unmatched contributor to someone's score. Apply
+this rule exactly as written; do not hand-adjust rows beyond it.
 
 Per developer:
 - `mergedPRCount` = count of forward PRs *they authored*
