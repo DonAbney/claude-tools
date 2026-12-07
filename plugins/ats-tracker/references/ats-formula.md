@@ -1,5 +1,8 @@
 # ATS Formula Reference
 
+Implemented by `scripts/ats.py` (plugin root). This document and that script
+are the source of truth; change both together.
+
 Version 1.0 — GoFMX Engineering
 
 ## Full Formula
@@ -80,7 +83,9 @@ back other people's code.
 Resolution: GitHub's revert-button title is `Revert "<original PR title>"`.
 For each revert PR, strip the `Revert "` prefix and trailing `"` to recover
 the original title, then search **the same repo** for a non-revert PR with
-that exact title, merged before the revert. If more than one PR shares that
+that exact title, merged before the revert. GitHub truncates long revert
+titles with `…` (and drops the closing quote); a recovered title ending in `…`
+matches a PR whose title starts with that prefix (prefix ≥ 20 characters). If more than one PR shares that
 title (e.g. the same ticket was reworked and re-merged under an identical
 title after the revert), pick the one merged most recently before the
 revert's merge time — never one merged after it. Attribute the revert's
