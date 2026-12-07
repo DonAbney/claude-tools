@@ -1,0 +1,15 @@
+{
+  "name": "claude-tools",
+  "owner": {
+    "name": "Don Abney",
+    "email": "don.abney@gofmx.com"
+  },
+  "plugins": [
+    {
+      "name": "ats-tracker",
+      "source": "./plugins/ats-tracker",
+      "description": "Weekly AI Developer Throughput Score (ATS) reporting for the GoFMX GitHub organization",
+      "version": "0.4.0"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "SessionStart": [
+    {
+      "matcher": "",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "node -e \"const fs=require('fs'),path=require('path'),f=path.join(process.env.HOME,'.ats-tracker','state.json');try{const s=JSON.parse(fs.readFileSync(f,'utf8'));if(!s.lastRunDate){console.log(JSON.stringify({decision:'approve',context:'ATS_REMINDER: No ATS report has been run yet for GoFMX. Remind the user to run /configure-ats, then /calculate-ats for the first report.'}));}else{const d=Math.floor((new Date()-new Date(s.lastRunDate))/(864e5));if(d>=7)console.log(JSON.stringify({decision:'approve',context:'ATS_REMINDER: GoFMX weekly ATS report is due — last run was '+d+' days ago ('+s.lastRunDate+'). Mention this and offer to run /calculate-ats now.'}));}}catch(e){}\"",
+          "timeout": 10
+        }
+      ]
+    }
+  ]
+}
