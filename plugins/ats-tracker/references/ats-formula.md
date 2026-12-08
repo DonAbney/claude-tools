@@ -135,6 +135,44 @@ PR may be the *only* record of that work, not a duplicate, and dropping it
 would under-count real work. Note any such large, unmatched promotion PR in
 the report rather than silently accepting or excluding it.
 
+## Stacked-PR Netting
+
+Stacked PRs (PR B targets the head branch of PR A; B merges into A's branch,
+then A merges into `staging`/`main`) are counted twice if taken at face value:
+A's diff against its own base already contains B's lines. `ats.py` nets them.
+
+Detection, per repo: PR *C* is a **child** of PR *P* if `C.base_ref == P.head_ref`,
+both are merged, non-revert PRs, and **C merged before P**. Children are
+found from the fetched window PRs and, for every counted PR whose `head_ref` is
+not the repo's default branch, `main`, `master` or `staging`, from
+`GET /repos/{org}/{repo}/pulls?state=closed&base=<head_ref>`. That second lookup
+catches cross-week stacks (child merged in an earlier week) and children by
+authors outside the tracked member list. A child that merged more than 60 days
+before its parent is ignored (branch-name reuse, not a stack). Revert PRs are
+never treated as children.
+
+Netting: a parent's counted `additions`, `deletions` and `changed_files` are its
+raw values minus the raw values of its direct children, each floored at 0. A
+child's raw diff already contains its own children, so chains net correctly:
+A→B→C yields A−B, B−C and C, i.e. every PR keeps only its own lines. The
+netted values are used everywhere the score uses them (files/complexity,
+additions/churn, LOC component, big-PR anomaly checks). Each PR still counts as
+one PR, and each author keeps credit for their own netted lines. Raw values stay
+in `prs[]`; netted values are `net_additions`, `net_deletions`,
+`net_changed_files`. Every subtraction is listed in `stackedPRsNetted`
+(parent, child, lines subtracted) and in the report's "Stacked PRs netted"
+section. Promotion-PR matching and revert attribution use raw values.
+
+Approximation: netting assumes the parent's diff contains the child's diff
+verbatim. If the parent's own commits rewrite lines the child introduced, or
+the child's merge was resolved differently, the split is slightly off (the floor
+at 0 catches the worst case, and such entries are flagged `floored`). The exact
+method (diffing only the parent's own commits via the compare API) costs more
+API calls and was judged not worth it.
+
+Cost: about one extra API call per counted PR with a feature-branch head,
+plus one per child not already fetched.
+
 ## Limitations
 
 - Does not capture code review quality, test coverage, documentation, or mentorship
