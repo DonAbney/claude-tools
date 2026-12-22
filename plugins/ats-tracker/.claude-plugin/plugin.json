@@ -1,6 +1,6 @@
 {
   "name": "ats-tracker",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Weekly AI Developer Throughput Score (ATS) reporting for the GoFMX GitHub organization",
   "author": {
     "name": "GoFMX Engineering"

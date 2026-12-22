@@ -23,6 +23,8 @@ SYNC_TITLE = re.compile(r"\bmerge\s+(origin/)?(main|master)\s+into\b|\bsync\b.*\
 PROMO_TARGETS = ("staging", "main", "master", "prod", "production")
 BIG_PR_ADDITIONS = 20000      # flag single PRs above this many additions
 BIG_PR_SHARE = 0.80           # ...or carrying >80% of a multi-PR developer's week (if >= 5000 lines)
+TRUNK_BRANCHES = ("main", "master", "staging")   # never treated as a stack branch (plus each repo's default branch)
+STACK_LOOKBACK_DAYS = 60      # a child merged more than this long before its parent is treated as branch-name reuse
 
 
 # ----------------------------------------------------------------- GitHub I/O
@@ -106,6 +108,65 @@ def is_promotion_candidate(pr):
         return True
     return False
 
+def parse_ts(s):
+    return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ")
+
+def net_stacked_prs(gh, org, prs, counted, default_branch):
+    """Stacked-PR netting. A PR whose base_ref equals another merged PR's head_ref (same repo) is
+    that PR's child and merged first; the parent's diff against its own base already contains the
+    child's lines, so the child's additions/deletions/changed_files are subtracted from the parent
+    (floored at 0). Children are subtracted at their RAW size, because a child's raw diff already
+    contains its own children - so a chain A->B->C nets to A-B, B-C, C, i.e. each PR keeps only
+    its own lines. Raw values are never modified; the netted values are stored in net_* fields.
+
+    Children come from (a) the fetched window PRs and (b) a GET /pulls?state=closed&base=<head_ref>
+    per counted PR whose head_ref is a feature branch, which also finds children merged in earlier
+    weeks (or authored by non-members). Returns the list of subtractions."""
+    known = {(p["repo"], p["number"]): p for p in prs}
+    window_keys = set(known)
+    detail_cache, query_cache = {}, {}
+    for p in prs:
+        p["net_additions"], p["net_deletions"], p["net_changed_files"] = p["additions"], p["deletions"], p["changed_files"]
+    netted = []
+    for par in counted:
+        repo, head = par["repo"], par["head_ref"]
+        if head in TRUNK_BRANCHES or head == default_branch.get(repo):
+            continue
+        qk = (repo, head)
+        if qk not in query_cache:
+            q = urllib.parse.urlencode({"state": "closed", "base": head, "sort": "updated",
+                                        "direction": "desc", "per_page": 100})
+            query_cache[qk] = [c for c in gh.get(f"/repos/{org}/{repo}/pulls?{q}") if c.get("merged_at")]
+        t_par = parse_ts(par["merged_at"])
+        kids = []
+        for c in query_cache[qk]:
+            if c["number"] == par["number"] or c["head"]["ref"] == head or c["title"].startswith('Revert "'):
+                continue
+            if not (c["merged_at"] < par["merged_at"]):
+                continue                                    # only net a child that merged before the parent
+            if (t_par - parse_ts(c["merged_at"])).days > STACK_LOOKBACK_DAYS:
+                continue
+            k = (repo, c["number"])
+            if k not in known:
+                if k not in detail_cache:
+                    detail_cache[k] = gh.get(f"/repos/{org}/{repo}/pulls/{c['number']}")
+                d = detail_cache[k]
+                known[k] = {"repo": repo, "number": d["number"], "author": d["user"]["login"], "merged_at": d["merged_at"],
+                            "additions": d["additions"], "deletions": d["deletions"], "changed_files": d["changed_files"]}
+            kids.append((known[k], k not in window_keys))
+        kids.sort(key=lambda kv: kv[0]["merged_at"])
+        for kid, outside in kids:
+            sub = {}
+            for raw, net in (("additions", "net_additions"), ("deletions", "net_deletions"), ("changed_files", "net_changed_files")):
+                sub[raw] = min(kid[raw], par[net])          # floor at 0
+                par[net] -= sub[raw]
+            netted.append({"parent": f"{repo}#{par['number']}", "parentAuthor": par["author"],
+                           "child": f"{repo}#{kid['number']}", "childAuthor": kid["author"],
+                           "childMergedAt": kid["merged_at"], "childOutsideWindow": outside,
+                           "additions": sub["additions"], "deletions": sub["deletions"], "changedFiles": sub["changed_files"],
+                           "floored": (sub["additions"], sub["changed_files"]) != (kid["additions"], kid["changed_files"])})
+    return netted
+
 def rating(score):
     if score >= 8.0: return "High throughput"
     if score >= 4.0: return "Moderate"
@@ -141,9 +202,11 @@ def main():
     # Step 3: auto-discovery
     members = sorted(m["login"] for m in gh.paged(f"/orgs/{org}/members")
                      if m["login"] not in set(cfg.get("excludeMembers", [])))
-    repos = sorted(r["name"] for r in gh.paged(f"/orgs/{org}/repos", {"type": "all"})
-                   if not r.get("archived") and r["name"] not in set(cfg.get("excludeRepos", [])))
+    repo_objs = [r for r in gh.paged(f"/orgs/{org}/repos", {"type": "all"})
+                 if not r.get("archived") and r["name"] not in set(cfg.get("excludeRepos", []))]
+    repos = sorted(r["name"] for r in repo_objs)
     repo_set, member_set = set(repos), set(members)
+    default_branch = {r["name"]: r.get("default_branch") for r in repo_objs}
 
     # Step 4: merged PRs in window, authored by tracked members, in scoped repos
     q = f"is:pr is:merged org:{org} merged:{start.isoformat()}..{end.isoformat()}"
@@ -188,6 +251,9 @@ def main():
     excl_keys = {(e["pr"]["repo"], e["pr"]["number"]) for e in excluded_promos}
     counted = [p for p in forward if (p["repo"], p["number"]) not in excl_keys]
 
+    # stacked-PR netting (after promotion dedup, which compares raw diffs)
+    stacked = net_stacked_prs(gh, org, prs, counted, default_branch)
+
     # revert attribution
     reverted_by = {}
     revert_notes = []
@@ -213,8 +279,8 @@ def main():
             no_activity.append(login)
             continue
         n = len(mine)
-        files = sum(p["changed_files"] for p in mine)
-        adds = sum(p["additions"] for p in mine)
+        files = sum(p["net_changed_files"] for p in mine)
+        adds = sum(p["net_additions"] for p in mine)
         avg_files = files / max(n, 1)
         complexity = min(3.0, avg_files / base)
         churn = max(0.0, 1 - reverted / max(adds, 1))
@@ -226,17 +292,17 @@ def main():
                      "avgFilesPerPR": avg_files, "complexity": complexity, "netLOCPerWeek": (adds - reverted) / weeks,
                      "churnPct": 100 * reverted / max(adds, 1), "ats": ats, "atsRaw": ats_raw, "rating": rating(ats),
                      "prList": [f"{p['repo']}#{p['number']}" for p in mine]})
-        big = max(mine, key=lambda p: p["additions"])
-        share = big["additions"] / max(adds, 1)
-        if big["additions"] >= BIG_PR_ADDITIONS or SYNC_TITLE.search(big["title"]) or (n >= 2 and share >= BIG_PR_SHARE and big["additions"] >= 5000):
+        big = max(mine, key=lambda p: p["net_additions"])
+        share = big["net_additions"] / max(adds, 1)
+        if big["net_additions"] >= BIG_PR_ADDITIONS or SYNC_TITLE.search(big["title"]) or (n >= 2 and share >= BIG_PR_SHARE and big["net_additions"] >= 5000):
             rest = [p for p in mine if p is not big]
             if rest:
-                rf = sum(p["changed_files"] for p in rest); ra = sum(p["additions"] for p in rest)
+                rf = sum(p["net_changed_files"] for p in rest); ra = sum(p["net_additions"] for p in rest)
                 alt = ((len(rest) / weeks) * prw * 10 * min(3.0, rf / len(rest) / base) + max(0, (ra - reverted) / weeks / 100) * locw) * max(0, 1 - reverted / max(ra, 1))
             else:
                 alt = 0.0
             anomalies.append({"developer": login, "pr": f"{big['repo']}#{big['number']}", "title": big["title"],
-                              "additions": big["additions"], "changed_files": big["changed_files"],
+                              "additions": big["net_additions"], "changed_files": big["net_changed_files"],
                               "shareOfWeek": round(share, 3), "syncLikeTitle": bool(SYNC_TITLE.search(big["title"])),
                               "atsWithoutThisPR": round(alt, 2)})
     rows.sort(key=lambda r: (-r["ats"], r["developer"]))
@@ -277,7 +343,7 @@ def main():
               "config": {k: cfg[k] for k in ("prWeight", "locWeight", "baselineFilesPerPR", "windowDays")},
               "rows": rows, "excludedPromotionPRs": [{"pr": f"{e['pr']['repo']}#{e['pr']['number']}", "title": e["pr"]["title"],
                                                      "author": e["pr"]["author"], "duplicate_of": e["duplicate_of"]} for e in excluded_promos],
-              "reverts": revert_notes, "anomalies": anomalies, "weekOverWeek": wow, "apiCalls": gh.calls, "prs": prs}
+              "stackedPRsNetted": stacked, "reverts": revert_notes, "anomalies": anomalies, "weekOverWeek": wow, "apiCalls": gh.calls, "prs": prs}
 
     if a.json:
         json.dump(result, open(a.json, "w"), indent=2)
@@ -307,8 +373,17 @@ def render_md(r):
     c = r["config"]
     L += ["", f"Team average ATS: {r['teamAverageATS']:.2f} (median {r['medianATS']:.2f}); "
               f"{len(r['noActivity'])} of {r['membersTracked']} members with no activity; "
-              f"{r['mergedPRsCounted']} merged PRs counted ({len(r['excludedPromotionPRs'])} duplicate promotion PRs excluded).",
-          "", "<!-- NARRATIVE: summary and notes go here -->", "",
+              f"{r['mergedPRsCounted']} merged PRs counted ({len(r['excludedPromotionPRs'])} duplicate promotion PRs excluded, "
+              f"{len(r['stackedPRsNetted'])} stacked-PR overlaps netted).", ""]
+    if r["stackedPRsNetted"]:
+        L += ["### Stacked PRs netted", "",
+              "A parent PR's diff already contains its merged child PRs; the child's lines were subtracted from the parent (child counts in full for its own author):", ""]
+        for s in r["stackedPRsNetted"]:
+            L.append(f"- {s['parent']} ({s['parentAuthor']}) − {s['child']} ({s['childAuthor']}): "
+                     f"−{s['additions']:,} additions, −{s['changedFiles']:,} files"
+                     + (" (merged before this window)" if s["childOutsideWindow"] else "") + (" (floored at 0)" if s["floored"] else ""))
+        L.append("")
+    L += ["<!-- NARRATIVE: summary and notes go here -->", "",
           "## Formula used", "", "```",
           "ATS = (PR_component + LOC_component) × churn_penalty", "",
           "PR_component   = (mergedPRCount / windowWeeks) × prWeight × 10 × complexity",
@@ -316,7 +391,7 @@ def render_md(r):
           "churn_penalty  = max(0, 1 − linesReverted / linesCommitted)",
           "complexity     = min(3.0, avgFilesPerPR / baselineFilesPerPR)", "```", "",
           "Computed by `plugins/ats-tracker/scripts/ats.py` (revert attribution, widened promotion-PR",
-          "deduplication and window rules as specified in `references/ats-formula.md`).", "",
+          "deduplication, stacked-PR netting and window rules as specified in `references/ats-formula.md`).", "",
           f"This report used: prWeight={c['prWeight']}, locWeight={c['locWeight']}, "
           f"baselineFilesPerPR={c['baselineFilesPerPR']}, windowDays={c['windowDays']}.",
           "Full definitions and score thresholds: `plugins/ats-tracker/references/ats-formula.md`", ""]

@@ -15,7 +15,7 @@ The data fetch, exclusion rules and ATS math are done by a fixed script,
 `scripts/ats.py` in this plugin's root (`${CLAUDE_PLUGIN_ROOT}/scripts/ats.py`;
 from this skill's directory that is `../../scripts/ats.py`). The script and
 `references/ats-formula.md` are the **single source of truth** for the
-formula, the window, revert attribution and promotion-PR deduplication. Do
+formula, the window, revert attribution, promotion-PR deduplication and stacked-PR netting. Do
 not recompute scores yourself, re-implement the rules, or hand-edit table
 rows. Your job is to run the script, review its output, and write the
 narrative.
@@ -54,6 +54,9 @@ Read the JSON. Check, and mention in the notes where relevant:
   `atsWithoutThisPR` for context, plus unmatched promotion PRs. Flag them;
   do **not** remove them from the table.
 - `excludedPromotionPRs`: list what was deduplicated and against which PR.
+- `stackedPRsNetted`: list the stacked PRs that were netted (parent, child,
+  lines subtracted), call out any `floored: true` entries as approximate, and
+  mention large netted amounts in the narrative.
 - `reverts`: any `unresolved: true` attribution must be called out.
 - Sanity: members/repos counts vs the prior report, zero-PR weeks, anything
   that looks like a data problem (e.g. API returned far fewer PRs than usual).
